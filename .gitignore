@@ -1,0 +1,28 @@
+# Rust
+/target/
+**/*.rs.bk
+*.pdb
+Cargo.lock
+
+# Configuration (CRITICAL: Never commit credentials)
+config.toml
+.env
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Logs
+*.log
+logs/
+
+# Paper trading results
+paper_trading_results/
+backtests/
+
+# OS
+.DS_Store
+Thumbs.db

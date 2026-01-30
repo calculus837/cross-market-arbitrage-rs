@@ -1,0 +1,25 @@
+[package]
+name = "hfa-ingestion"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+hfa-core = { path = "../hfa-core" }
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tungstenite.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+simd-json.workspace = true
+reqwest.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+chrono.workspace = true
+headless_chrome = { workspace = true, optional = true }
+async-trait.workspace = true
+uuid.workspace = true
+
+[features]
+browser-scraping = ["headless_chrome"]

@@ -1,0 +1,20 @@
+[package]
+name = "hfa-daemon"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "hfa-daemon"
+path = "src/main.rs"
+
+[dependencies]
+hfa-core = { path = "../hfa-core" }
+hfa-ingestion = { path = "../hfa-ingestion" }
+hfa-strategy = { path = "../hfa-strategy" }
+hfa-execution = { path = "../hfa-execution" }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+rust_decimal.workspace = true
