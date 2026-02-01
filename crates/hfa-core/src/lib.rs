@@ -1,5 +1,6 @@
 pub mod config;
 pub mod odds;
+pub mod order_book;
 pub mod redis_client;
 pub mod types;
 

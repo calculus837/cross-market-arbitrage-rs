@@ -30,6 +30,23 @@ impl BookmakerSource {
     }
 }
 
+/// A single price level in an order book
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PriceLevel {
+    pub price: f64,
+    pub quantity: f64,
+}
+
+/// Full order book with bid/ask depth
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrderBook {
+    pub market_id: MarketId,
+    pub outcome_id: OutcomeId,
+    pub bids: Vec<PriceLevel>,  // Buy orders (sorted descending by price)
+    pub asks: Vec<PriceLevel>,  // Sell orders (sorted ascending by price)
+    pub timestamp: DateTime<Utc>,
+}
+
 /// A single odds quote from a bookmaker
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OddsQuote {
@@ -39,6 +56,7 @@ pub struct OddsQuote {
     pub implied_probability: f64,
     pub raw_odds: f64,
     pub liquidity_available: Option<f64>, // Available liquidity (for Polymarket)
+    pub order_book: Option<OrderBook>,     // Full order book depth (if available)
     pub timestamp: DateTime<Utc>,
 }
 

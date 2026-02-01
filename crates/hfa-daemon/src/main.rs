@@ -1,9 +1,12 @@
+mod metrics;
+
 use anyhow::Result;
 use chrono::Utc;
 use hfa_core::{config::{AppConfig, ExecutionMode}, Balance};
-use hfa_execution::PaperTradingExecutor;
+use hfa_execution::{PaperTradingExecutor, simulate_execution};
 use hfa_ingestion::{Bet9jaClient, OneXBetClient, PolymarketListener, SportyBetClient, BookmakerClient};
 use hfa_strategy::{ArbitrageDetector, RiskManager};
+use metrics::MetricsTracker;
 use rust_decimal::Decimal;
 use std::sync::Arc;
 use tokio::time::{interval, Duration};
@@ -29,6 +32,10 @@ async fn main() -> Result<()> {
     if config.execution.mode == ExecutionMode::Live {
         config.validate()?;
     }
+
+    // Initialize metrics tracker
+    let metrics = Arc::new(MetricsTracker::new());
+    info!("✓ Metrics tracker initialized");
 
     // Initialize components
     let detector = Arc::new(ArbitrageDetector::new(config.risk.clone()));
@@ -114,6 +121,7 @@ async fn main() -> Result<()> {
 
     // Main event loop
     let mut scan_interval = interval(Duration::from_millis(500));
+    let mut stats_interval = interval(Duration::from_secs(30));
 
     loop {
         tokio::select! {
@@ -127,19 +135,66 @@ async fn main() -> Result<()> {
                 let opportunities = detector.scan_for_opportunities();
 
                 for opp in opportunities {
+                    // Record every detected opportunity
+                    metrics.record_opportunity_detected().await;
+                    
                     info!("💰 Opportunity: {} -> Edge: {:.2}%",
                         opp.market_id.0,
                         opp.edge_percent
+                    );
+
+                    // PRE-FLIGHT SIMULATION
+                    // Get polymarket order book (if available)
+                    // Note: In production, you'd fetch this from the detector's state
+                    let order_book = None; // TODO: Extract from detector state
+                    
+                    let usdc_stake = 50.0;
+                    let sim = simulate_execution(&opp, order_book, usdc_stake);
+                    
+                    // Check pre-flight profitability
+                    if !sim.is_profitable {
+                        if sim.slippage_percent > 2.0 {
+                            warn!("⚠️  PRE-FLIGHT REJECTED: Excessive slippage ({:.2}%)",
+                                sim.slippage_percent);
+                            metrics.record_preflight_rejection("slippage", sim.slippage_percent).await;
+                        } else {
+                            warn!("⚠️  PRE-FLIGHT REJECTED: Insufficient profit (${:.2})",
+                                sim.net_profit_usdc);
+                            metrics.record_preflight_rejection("profit", sim.slippage_percent).await;
+                        }
+                        continue;
+                    }
+
+                    // Passed pre-flight validation
+                    metrics.record_vwap_filtered_opportunity().await;
+                    
+                    info!("✅ PRE-FLIGHT PASSED: Profit=${:.2}, Slippage={:.2}%",
+                        sim.net_profit_usdc,
+                        sim.slippage_percent
                     );
 
                     // Risk check
                     let risk_result = risk_manager.check_opportunity(&opp);
 
                     if risk_result.is_approved() {
+                        // Record execution attempt
+                        metrics.record_execution_attempt().await;
+                        
+                        let start_time = std::time::Instant::now();
+                        
                         // Execute trade (paper trading for now)
-                        match executor.execute_trade(&opp, 50.0, 25000.0).await {
+                        match executor.execute_trade(&opp, usdc_stake, 25000.0).await {
                             Ok((pm_trade, sb_trade)) => {
-                                info!("✅ Trade executed successfully");
+                                let execution_time_ms = start_time.elapsed().as_millis() as f64;
+                                
+                                // Record successful execution
+                                metrics.record_successful_execution(
+                                    sim.net_profit_usdc,
+                                    sim.slippage_percent / 100.0,
+                                    execution_time_ms
+                                ).await;
+                                
+                                info!("✅ Trade executed successfully in {:.0}ms", execution_time_ms);
                                 info!("  Polymarket: {}", pm_trade.id);
                                 info!("  Sportsbook: {}", sb_trade.id);
 
@@ -149,6 +204,7 @@ async fn main() -> Result<()> {
                                     balance.usdc, balance.naira);
                             }
                             Err(e) => {
+                                metrics.record_failed_execution().await;
                                 error!("❌ Trade execution failed: {:#}", e);
                             }
                         }
@@ -159,7 +215,7 @@ async fn main() -> Result<()> {
             }
 
             // Print stats every 30 seconds
-            _ = tokio::time::sleep(Duration::from_secs(30)) => {
+            _ = stats_interval.tick() => {
                 let balance = executor.get_balance().await;
                 let trades = executor.get_trade_log().await;
                 let pnl = executor.calculate_pnl().await;
@@ -169,6 +225,9 @@ async fn main() -> Result<()> {
                 info!("  Balance: USDC ${}, Naira ₦{}, Ruble ₽{}",
                     balance.usdc, balance.naira, balance.ruble);
                 info!("  Estimated P&L: ${:.2}\n", pnl);
+                
+                // Print detailed metrics
+                metrics.print_summary().await;
             }
         }
     }

@@ -83,24 +83,67 @@ impl ArbitrageDetector {
         polymarket_quote: &OddsQuote,
         sportsbook_quote: &OddsQuote,
     ) -> Option<ArbOpportunity> {
+        // Use mid-price as fallback, but prefer VWAP if order book available
         let pm_price = polymarket_quote.implied_probability;
         let sb_prob = sportsbook_quote.implied_probability;
 
-        // Calculate transaction costs
+        // Calculate transaction costs (based on mid-price initially)
         let tx_costs = self.calculate_transaction_costs(pm_price);
 
-        // Edge = Expected profit percentage
+        // Estimate realistic trade size (quick estimation)
+        // Use 1% of available liquidity or $50, whichever is larger
+        let estimated_trade_size = if let Some(liq) = polymarket_quote.liquidity_available {
+            (liq * 0.01).max(50.0)
+        } else {
+            50.0 // Default $50 trade
+        };
+
+        // If we have order book data, use VWAP; otherwise use mid-price
+        let pm_execution_price = if let Some(ref order_book) = polymarket_quote.order_book {
+            // Calculate VWAP for buying the estimated trade size
+            let vwap = order_book.estimate_buy_vwap(estimated_trade_size);
+            
+            if let Some(vwap_price) = vwap {
+                // Calculate slippage
+                let slippage = order_book.calculate_buy_slippage(estimated_trade_size).unwrap_or(0.0);
+                
+                debug!(
+                    "VWAP for ${:.0}: mid={:.3}, vwap={:.3}, slippage={:.2}%",
+                    estimated_trade_size,
+                    pm_price,
+                    vwap_price,
+                    slippage * 100.0
+                );
+
+                // Reject if slippage is excessive (>2%)
+                if slippage > 0.02 {
+                    debug!("Rejecting opportunity: slippage {:.2}% exceeds 2%", slippage * 100.0);
+                    return None;
+                }
+
+                vwap_price
+            } else {
+                // Insufficient liquidity in order book
+                debug!("Insufficient order book liquidity for ${:.0}", estimated_trade_size);
+                return None;
+            }
+        } else {
+            // No order book available, use mid-price (for sportsbooks)
+            pm_price
+        };
+
+        // Edge = Expected profit percentage using VWAP
         // If sportsbook has higher implied probability, we can:
-        // 1. Buy YES on Polymarket at pm_price
+        // 1. Buy YES on Polymarket at pm_execution_price (VWAP)
         // 2. Bet NO on sportsbook (implicitly at 1 - sb_prob)
-        let raw_edge = sb_prob - pm_price;
+        let raw_edge = sb_prob - pm_execution_price;
         let edge_after_costs = raw_edge - tx_costs;
 
         debug!(
-            "Market {} Outcome {}: PM={:.3}, SB={:.3}, Edge={:.2}%",
+            "Market {} Outcome {}: PM_VWAP={:.3}, SB={:.3}, Edge={:.2}%",
             market_id.0,
             outcome_id.0,
-            pm_price,
+            pm_execution_price,
             sb_prob,
             edge_after_costs * 100.0
         );
@@ -111,24 +154,41 @@ impl ArbitrageDetector {
             return None;
         }
 
-        // Check liquidity
-        if let Some(liquidity) = polymarket_quote.liquidity_available {
-            if liquidity < 100.0 {
-                // Minimum $100 liquidity
-                debug!("Insufficient liquidity: ${:.2}", liquidity);
+        // Enhanced liquidity check using order book if available
+        if let Some(ref order_book) = polymarket_quote.order_book {
+            // Check total available liquidity
+            let total_liquidity = order_book.total_ask_liquidity();
+            
+            if total_liquidity < 100.0 {
+                debug!("Insufficient total order book liquidity: ${:.2}", total_liquidity);
                 return None;
+            }
+
+            // Verify we can execute at least $100 at reasonable price
+            let liquidity_at_vwap = order_book.available_liquidity_at_price(pm_execution_price * 1.01);
+            if liquidity_at_vwap < 100.0 {
+                debug!("Insufficient liquidity at VWAP price: ${:.2}", liquidity_at_vwap);
+                return None;
+            }
+        } else {
+            // Fallback: original simple liquidity check
+            if let Some(liquidity) = polymarket_quote.liquidity_available {
+                if liquidity < 100.0 {
+                    debug!("Insufficient liquidity: ${:.2}", liquidity);
+                    return None;
+                }
             }
         }
 
         info!(
-            "🎯 Arbitrage opportunity found! Edge: {:.2}%",
+            "🎯 Arbitrage opportunity found! Edge: {:.2}% (VWAP-adjusted)",
             edge_after_costs * 100.0
         );
 
         Some(ArbOpportunity {
             market_id: market_id.clone(),
             outcome_id: outcome_id.clone(),
-            polymarket_price: pm_price,
+            polymarket_price: pm_execution_price, // Now using VWAP instead of mid-price
             sportsbook_price: sb_prob,
             sportsbook_source: sportsbook_quote.source,
             edge_percent: edge_after_costs * 100.0,
@@ -190,6 +250,7 @@ mod tests {
             implied_probability: 0.45, // 45% on Polymarket
             raw_odds: 0.45,
             liquidity_available: Some(1000.0),
+            order_book: None,
             timestamp: Utc::now(),
         };
 
@@ -200,6 +261,7 @@ mod tests {
             implied_probability: 0.55, // 55% on Bet9ja (10% raw edge!)
             raw_odds: 1.82,
             liquidity_available: None,
+            order_book: None,
             timestamp: Utc::now(),
         };
 
@@ -223,6 +285,7 @@ mod tests {
             implied_probability: 0.49,
             raw_odds: 0.49,
             liquidity_available: Some(1000.0),
+            order_book: None,
             timestamp: Utc::now(),
         };
 
@@ -233,6 +296,7 @@ mod tests {
             implied_probability: 0.50, // Only 1% edge, after costs will be negative
             raw_odds: 2.0,
             liquidity_available: None,
+            order_book: None,
             timestamp: Utc::now(),
         };
 

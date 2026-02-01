@@ -124,36 +124,62 @@ impl PolymarketListener {
         text: &str,
         tx: &tokio::sync::mpsc::Sender<OddsQuote>,
     ) -> Result<()> {
-        let orderbook: PolymarketOrderBook = serde_json::from_str(text)?;
+        let orderbook_msg: PolymarketOrderBook = serde_json::from_str(text)?;
 
-        // Extract best bid and ask
-        let best_bid = orderbook
+        // Parse ALL bid levels (not just first)
+        let bids: Vec<hfa_core::PriceLevel> = orderbook_msg
             .bids
-            .first()
-            .and_then(|level| level.price.parse::<f64>().ok());
+            .iter()
+            .filter_map(|level| {
+                let price = level.price.parse::<f64>().ok()?;
+                let quantity = level.size.parse::<f64>().ok()?;
+                Some(hfa_core::PriceLevel { price, quantity })
+            })
+            .collect();
 
-        let best_ask = orderbook
+        // Parse ALL ask levels (not just first)
+        let asks: Vec<hfa_core::PriceLevel> = orderbook_msg
             .asks
-            .first()
-            .and_then(|level| level.price.parse::<f64>().ok());
+            .iter()
+            .filter_map(|level| {
+                let price = level.price.parse::<f64>().ok()?;
+                let quantity = level.size.parse::<f64>().ok()?;
+                Some(hfa_core::PriceLevel { price, quantity })
+            })
+            .collect();
 
-        // Calculate mid-price
-        if let (Some(bid), Some(ask)) = (best_bid, best_ask) {
-            let mid_price = (bid + ask) / 2.0;
-            
-            // Get liquidity at best levels
-            let bid_liquidity = orderbook
-                .bids
-                .first()
-                .and_then(|level| level.size.parse::<f64>().ok());
+        // Create full order book
+        let order_book = if !bids.is_empty() && !asks.is_empty() {
+            Some(hfa_core::OrderBook {
+                market_id: MarketId(orderbook_msg.market.clone()),
+                outcome_id: OutcomeId(orderbook_msg.asset_id.clone()),
+                bids,
+                asks,
+                timestamp: Utc::now(),
+            })
+        } else {
+            None
+        };
+
+        // Calculate mid-price from best bid/ask
+        let mid_price = order_book
+            .as_ref()
+            .and_then(|book| book.mid_price());
+
+        if let Some(price) = mid_price {
+            // Get total liquidity at best bid
+            let liquidity_available = order_book
+                .as_ref()
+                .map(|book| book.total_bid_liquidity());
 
             let quote = OddsQuote {
-                market_id: MarketId(orderbook.market.clone()),
-                outcome_id: OutcomeId(orderbook.asset_id.clone()),
+                market_id: MarketId(orderbook_msg.market),
+                outcome_id: OutcomeId(orderbook_msg.asset_id),
                 source: BookmakerSource::Polymarket,
-                implied_probability: mid_price, // Polymarket prices are already probabilities
-                raw_odds: mid_price,
-                liquidity_available: bid_liquidity,
+                implied_probability: price, // Polymarket prices are already probabilities
+                raw_odds: price,
+                liquidity_available,
+                order_book, // ✅ Full order book attached
                 timestamp: Utc::now(),
             };
 

@@ -53,6 +53,7 @@ impl BookmakerClient for Bet9jaClient {
                 implied_probability: hfa_core::to_implied_prob(OddsType::Decimal, 2.1),
                 raw_odds: 2.1,
                 liquidity_available: None,
+                order_book: None,
                 timestamp: Utc::now(),
             },
             OddsQuote {
@@ -62,6 +63,7 @@ impl BookmakerClient for Bet9jaClient {
                 implied_probability: hfa_core::to_implied_prob(OddsType::Decimal, 3.5),
                 raw_odds: 3.5,
                 liquidity_available: None,
+                order_book: None,
                 timestamp: Utc::now(),
             },
         ];
@@ -117,6 +119,7 @@ impl BookmakerClient for SportyBetClient {
                 implied_probability: hfa_core::to_implied_prob(OddsType::Decimal, 2.05),
                 raw_odds: 2.05,
                 liquidity_available: None,
+                order_book: None,
                 timestamp: Utc::now(),
             },
         ];
@@ -160,6 +163,7 @@ impl BookmakerClient for OneXBetClient {
                 implied_probability: hfa_core::to_implied_prob(OddsType::Decimal, 1.95),
                 raw_odds: 1.95,
                 liquidity_available: None,
+                order_book: None,
                 timestamp: Utc::now(),
             },
         ];
